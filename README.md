@@ -1,6 +1,6 @@
 <h1 align="center">lgpact</h1>
 
-<p align="center"><b>Build LangGraph agents under contract, and keep paused threads safe through every change.</b></p>
+<p align="center"><b>lgpact blocks the pull request that would lose an approval your LangGraph agent is waiting for.</b></p>
 
 <p align="center">
   <a href="https://github.com/andrami-pro/lgpact/actions/workflows/ci.yml"><img src="https://github.com/andrami-pro/lgpact/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
@@ -10,15 +10,20 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license"></a>
 </p>
 
-<p align="center"><a href="README.fr.md">Version française</a> · <a href="#build-an-agent">Build an agent</a> · <a href="docs/rules.md">Rules</a> · <a href="docs/contrat.md">Agent contract</a> · <a href="#scope">Scope and limits</a></p>
+<p align="center"><a href="README.fr.md">Version française</a> · <a href="#quick-start">Quick start</a> · <a href="#build-an-agent">Build an agent</a> · <a href="docs/rules.md">Rules</a> · <a href="#what-it-does-not-do">What it does not do</a></p>
 
-<p align="center"><img src="docs/img/gate.svg" alt="Animated terminal: lgpact diff closes the CI gate on a renamed node, lgpact migrate writes the additive fix, the fixed branch reopens the gate" width="900"></p>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/cover-dark.webp">
+  <img src="docs/img/cover-light.webp" width="100%" alt="A chain of six steps. Two are done, the third is an approval still waiting, and the step after it is an empty frame, labelled: the change that lost it.">
+</picture>
 
 ## The problem
 
-A LangGraph agent that asks a human for approval pauses on `interrupt()`. The thread waits in the checkpointer for hours or days. Meanwhile, you deploy a new version of the graph. Two ordinary changes then break those threads:
+Your agent asks a person to approve a payment, then waits. The answer comes the next morning. In between, you shipped a version where that step has another name. LangGraph resumes the thread, ends it without running the step, and raises no error. The approval is gone.
 
-**1. Rename the node a thread is paused on.** With LangGraph 1.3.3, the resumed thread ends without running the step, without an error, and the human's answer is lost:
+Tests rarely catch it: they start fresh threads, not threads paused by the previous version. That is the first of three failures you can reproduce from [`demo/`](demo/).
+
+**1. A step is renamed while a thread is paused on it.** With LangGraph 1.3.3, the human's answer is lost:
 
 ```text
 $ uv run --with "langgraph==1.3.3" python demo/paused_threads.py
@@ -28,13 +33,9 @@ renamed + old name kept (lgpact migrate) answer=approved  emails_sent=2
 state key 'note' removed                 answer=approved  emails_sent=2
 ```
 
-**2. Put a side effect before `interrupt()`.** On resume, LangGraph replays the node from the start, so the side effect runs twice (`emails_sent=2` above: one email when the thread paused, one more on resume). That is an email, a payment or a billed query sent twice. LangGraph [documents it](https://docs.langchain.com/oss/python/langgraph/interrupts#side-effects-called-before-interrupt-must-be-idempotent). Nothing stops it in review.
+**2. An action sits before the pause.** On resume, LangGraph replays the node from the start, so the email leaves twice (`emails_sent=2` above). It could be a payment. LangGraph [documents it](https://docs.langchain.com/oss/python/langgraph/interrupts#side-effects-called-before-interrupt-must-be-idempotent), but nothing stops it in review.
 
-Tests rarely catch either: they start fresh threads, not threads paused by the previous version.
-
-A third failure needs no deployment at all:
-
-**3. Misspell a tool name in the approval list.** In a `create_agent` agent, approval is set by tool name. If the tool is `send_email` and the list says `sendEmail`, LangChain 1.7.0 raises no error, the agent never pauses, and the email leaves without approval:
+**3. A tool name is misspelled in the approval list.** This one needs no deployment. In a `create_agent` agent the tool is `send_email`, the list says `sendEmail`, and LangChain 1.7.0 raises no error. The agent never pauses, and the email leaves without approval:
 
 ```text
 $ uv run --with "langchain==1.7.0" --with "langgraph==1.3.3" python demo/misspelled_approval.py
@@ -42,16 +43,69 @@ approval on send_email   paused=yes  emails_sent=0
 approval on sendEmail    paused=NO   emails_sent=1
 ```
 
-lgpact closes the gate on it (LGA205, human approval set on a tool the agent does not have).
+lgpact closes the gate on that one too (rule LGA205).
+
+## Quick start
+
+```bash
+uvx --from "git+https://github.com/andrami-pro/lgpact" lgpact check path/to/project
+uvx --from "git+https://github.com/andrami-pro/lgpact" lgpact diff --base origin/main
+```
+
+Python 3.11+. Run lgpact on a Python at least as recent as your project's: a file whose syntax is too new cannot be read, and LGA003 says so. lgpact never imports your project: no dependencies, secrets or network needed (except `pip-audit` for LGA501, reported as *not verified* offline, never as a false green). Output is in English; `--lang fr` switches to French.
+
+**In CI**, on every pull request:
+
+```yaml
+permissions:
+  contents: read
+  security-events: write   # SARIF upload to code scanning
+jobs:
+  lgpact:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: andrami-pro/lgpact@v0
+```
+
+The Action compares the PR with its base branch, writes the Markdown report to the job summary and uploads SARIF. Inputs: `path`, `base`, `config`, `args`, `upload-sarif`, `fail-on-gate`. Output: `porte` (`ouverte` / `fermee`).
+
+This is the gate closing on a renamed step, then opening once the fix is in:
+
+<p align="center"><img src="docs/img/gate.svg" alt="Animated terminal: lgpact diff closes the CI gate on a renamed node, lgpact migrate writes the additive fix, the fixed branch reopens the gate" width="900"></p>
 
 ## What lgpact does
 
 - **`lgpact diff`** compares the pull request with its base. It rebuilds both graphs from source, without running your code, and closes the gate (exit 1) on what breaks paused threads: a node removed or renamed, a state key renamed or narrowed, a reducer changed, a side effect moved before `interrupt()`. Only **new** findings close the gate: existing debt is reported, not blocking.
-- **`lgpact migrate`** writes the additive fix: keep the old node name as an alias for paused threads, with a dated waiver to remove it once they are done. The third line of the output above is that fix.
+- **`lgpact migrate`** writes the additive fix: keep the old node name as an alias for paused threads, with a dated waiver to remove it once they are done. In the first output of [The problem](#the-problem), the third line is that fix.
 - **`lgpact check`** audits a whole project, `StateGraph` graphs and prebuilt agents (`create_agent`, `create_react_agent`, `create_deep_agent`): replay, human approvals that never trigger, personal data in checkpoints and traces, graph hygiene, vulnerable `langchain*`/`langgraph*` versions. 31 deterministic rules with stable codes (`LGA201`).
 - **The agent contract** (`[contrat]` in `lgpact.toml`) declares which side effects the agent may produce, which need human approval or an idempotency key, which state keys hold personal data and for how long. `lgpact` checks the code against it, and six skills for coding agents write and maintain it, starting with [building a new agent](#build-an-agent).
 
-<p align="center"><img src="docs/img/contrat.en.svg" alt="The agent contract at the centre: create, adopt and change write it; evaluate, the CI gate and explain read it or enforce it" width="860"></p>
+## How it works
+
+Nothing in your project is run. lgpact parses the Python files, rebuilds each `StateGraph` (nodes, edges, state keys, reducers, interrupts, checkpointer), reads the tools, human approval and checkpointer of prebuilt agents, reads the base revision with `git archive` for `diff`, applies the rules and returns an exit code CI can act on (0 gate open, 1 gate closed, 2 usage error, 3 stopped with no verdict). No model takes part in the gate: the same code gives the same result ([ADR 0001](docs/adr/0001-regles-deterministes-sans-modele.md)).
+
+Reports: `terminal`, `markdown` (a technical part, a part for the product owner and DPO, and a Mermaid diagram of each graph with the affected nodes highlighted), `json` (stable schema) and `sarif`.
+
+<details>
+<summary><b>Diagram: from the repository to the gate</b></summary>
+
+<p align="center"><img src="docs/img/fonctionnement.en.svg" alt="Repository and base revision, static AST reading, graph model and contract, 31 deterministic rules in 8 families, gate with exit 0 or 1, reports" width="860"></p>
+
+</details>
+
+## What it does not do
+
+lgpact reads code. It does not run your agent or judge whether its answers are good, and it reports what it could not verify as not verified.
+
+lgpact is most useful for teams running `StateGraph` agents with `interrupt()` and a persistent checkpointer, where approval threads outlive deployments. It also checks human approval in prebuilt agents. These are its limits today:
+
+- **Prebuilt agents are read in part.** In `create_agent`, `create_react_agent` and `create_deep_agent`, lgpact checks the tools, the human approval (`interrupt_on`) and the checkpointer. It does not read your own middleware, tools from an MCP server or another package, or the data the agent persists, and `lgpact diff` does not compare these agents.
+- **It does not read the functional API** (`@entrypoint`, `@task`). In both cases LGA003 says what was not checked instead of reporting a false green.
+- **It misses one double run.** When a tool acts, then calls a subagent that pauses for approval, the resume runs the tool from the start and its action happens twice. Put the action after the subagent call, or in a separate tool.
+- **Side effects are recognised by name** (HTTP, email, queries, payments, writes, in English, French and Spanish), or by the library they come from (HTTP clients, SQL databases, Stripe, Twilio, Slack, AWS, GitHub, Jira, Notion). Calls it does not know are missed; the contract lets you declare them.
+- **`check` on a project for the first time is noisy**: on 12 public LangGraph projects, version 0.2.4 reported between 0 and 113 findings, with a median of 16, nearly all warnings (dependency advisories not counted). In CI, use `diff`: only new findings close the gate.
+- Static analysis: graphs assembled from runtime data can be incomplete. No defect is guessed from what cannot be resolved: LGA003 reports it, and closes the gate when an agent file could not be read or when `diff` can no longer find the base's nodes. `--import` (opt-in, runs your code) can fill the gaps.
 
 ## Build an agent
 
@@ -97,38 +151,7 @@ lgpact was run on [`langchain-ai/agents-from-scratch`](https://github.com/langch
 
 This is a finding on a teaching repository, not a criticism of it. It shows the class of bug lgpact is built for, on code written by the LangGraph team.
 
-## Quick start
-
-```bash
-uvx --from "git+https://github.com/andrami-pro/lgpact" lgpact check path/to/project
-uvx --from "git+https://github.com/andrami-pro/lgpact" lgpact diff --base origin/main
-```
-
-Python 3.11+. Run lgpact on a Python at least as recent as your project's: a file whose syntax is too new cannot be read, and LGA003 says so. lgpact never imports your project: no dependencies, secrets or network needed (except `pip-audit` for LGA501, reported as *not verified* offline, never as a false green). Output is in English; `--lang fr` switches to French.
-
-**In CI**, on every pull request:
-
-```yaml
-permissions:
-  contents: read
-  security-events: write   # SARIF upload to code scanning
-jobs:
-  lgpact:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: andrami-pro/lgpact@v0
-```
-
-The Action compares the PR with its base branch, writes the Markdown report to the job summary and uploads SARIF. Inputs: `path`, `base`, `config`, `args`, `upload-sarif`, `fail-on-gate`. Output: `porte` (`ouverte` / `fermee`).
-
-## How it works
-
-<p align="center"><img src="docs/img/fonctionnement.en.svg" alt="Repository and base revision, static AST reading, graph model and contract, 31 deterministic rules in 8 families, gate with exit 0 or 1, reports" width="860"></p>
-
-Nothing in your project is run. lgpact parses the Python files, rebuilds each `StateGraph` (nodes, edges, state keys, reducers, interrupts, checkpointer), reads the tools, human approval and checkpointer of prebuilt agents, reads the base revision with `git archive` for `diff`, applies the rules and returns an exit code CI can act on (0 gate open, 1 gate closed, 2 usage error, 3 stopped with no verdict). No model takes part in the gate: the same code gives the same result ([ADR 0001](docs/adr/0001-regles-deterministes-sans-modele.md)).
-
-Reports: `terminal`, `markdown` (a technical part, a part for the product owner and DPO, and a Mermaid diagram of each graph with the affected nodes highlighted), `json` (stable schema) and `sarif`.
+## Reference
 
 <details>
 <summary><b>The 31 rules</b></summary>
@@ -150,6 +173,8 @@ Every rule, with its explanation and fix: [docs/rules.md](docs/rules.md), or `lg
 
 <details>
 <summary><b>The agent contract and the six skills</b></summary>
+
+<p align="center"><img src="docs/img/contrat.en.svg" alt="The agent contract at the centre: create, adopt and change write it; evaluate, the CI gate and explain read it or enforce it" width="860"></p>
 
 ```toml
 [contrat]
@@ -233,17 +258,6 @@ lgpact:
 
 </details>
 
-## Scope
-
-lgpact is most useful for teams running `StateGraph` agents with `interrupt()` and a persistent checkpointer, where approval threads outlive deployments. It also checks human approval in prebuilt agents. Be clear about what it does not do:
-
-- **Prebuilt agents are read in part.** In `create_agent`, `create_react_agent` and `create_deep_agent`, lgpact checks the tools, the human approval (`interrupt_on`) and the checkpointer. It does not read your own middleware, tools from an MCP server or another package, or the data the agent persists, and `lgpact diff` does not compare these agents.
-- **It does not read the functional API** (`@entrypoint`, `@task`). In both cases LGA003 says what was not checked instead of reporting a false green.
-- **It misses one double run.** When a tool acts, then calls a subagent that pauses for approval, the resume runs the tool from the start and its action happens twice. Put the action after the subagent call, or in a separate tool.
-- **Side effects are recognised by name** (HTTP, email, queries, payments, writes, in English, French and Spanish), or by the library they come from (HTTP clients, SQL databases, Stripe, Twilio, Slack, AWS, GitHub, Jira, Notion). Calls it does not know are missed; the contract lets you declare them.
-- **`check` on a project for the first time is noisy**: on 12 public LangGraph projects, version 0.2.4 reported between 0 and 113 findings, with a median of 16, nearly all warnings (dependency advisories not counted). In CI, use `diff`: only new findings close the gate.
-- Static analysis: graphs assembled from runtime data can be incomplete. No defect is guessed from what cannot be resolved: LGA003 reports it, and closes the gate when an agent file could not be read or when `diff` can no longer find the base's nodes. `--import` (opt-in, runs your code) can fill the gaps.
-
 ## Development
 
 ```bash
@@ -254,5 +268,15 @@ make gate     # ruff, pytest, and lgpact on its own demo scenario
 `demo/scenario_migration/generer.sh` rebuilds the repository used in the animation above: the branch `cassante` renames a node and closes the gate, the branch `additive` makes the same change with the migration and keeps it open. The animation and captures are generated from real output by `docs/img/animer.py` and `docs/img/captures.py`.
 
 Design decisions: [ADR 0001](docs/adr/0001-regles-deterministes-sans-modele.md) deterministic rules, no model in the gate · [ADR 0004](docs/adr/0004-creer-adopter-garder-sous-contrat.md) build under contract and guard, no code generator in the CLI · [ADR 0003](docs/adr/0003-lecture-statique-par-defaut.md) static reading by default.
+
+## Decide, build, run
+
+lgpact is one of three open source tools I use in my own work:
+
+- **Decide:** [product-harness](https://github.com/andrami-pro/product-harness), a product decision written as a bet, with a check that fails when nobody looks at the result.
+- **Build:** [harness-audit](https://github.com/andrami-pro/harness-audit), a reviewer from another model family that never wrote the code it reads.
+- **Run:** lgpact, this repo.
+
+I'm Andrés Ramírez, AI product manager and product builder in Toulouse. More at [andrami.pro](https://andrami.pro).
 
 License: MIT.
