@@ -10,7 +10,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/licence-MIT-blue" alt="Licence MIT"></a>
 </p>
 
-<p align="center"><a href="README.md">English version</a> · <a href="#démarrage-rapide">Démarrage rapide</a> · <a href="#construire-un-agent">Construire un agent</a> · <a href="docs/regles.md">Règles</a> · <a href="GLOSSARY.md">Glossaire</a> · <a href="#ce-que-lgpact-ne-fait-pas">Ce que lgpact ne fait pas</a></p>
+<p align="center"><a href="README.md">English</a> · <a href="README.es.md">Español</a> · <a href="#démarrage-rapide">Démarrage rapide</a> · <a href="#construire-un-agent">Construire un agent</a> · <a href="docs/regles.md">Règles</a> · <a href="GLOSSARY.md">Glossaire</a> · <a href="#ce-que-lgpact-ne-fait-pas">Ce que lgpact ne fait pas</a></p>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/cover-dark.fr.webp">

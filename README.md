@@ -10,7 +10,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license"></a>
 </p>
 
-<p align="center"><a href="README.fr.md">Version française</a> · <a href="#quick-start">Quick start</a> · <a href="#build-an-agent">Build an agent</a> · <a href="docs/rules.md">Rules</a> · <a href="#what-it-does-not-do">What it does not do</a></p>
+<p align="center"><a href="README.es.md">Español</a> · <a href="README.fr.md">Français</a> · <a href="#quick-start">Quick start</a> · <a href="#build-an-agent">Build an agent</a> · <a href="docs/rules.md">Rules</a> · <a href="#what-it-does-not-do">What it does not do</a></p>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/cover-dark.webp">
